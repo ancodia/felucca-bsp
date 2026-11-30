@@ -281,7 +281,7 @@ static struct {
     volatile uint8_t suspended;  /* bus idle > 3 ms (unplugged or host asleep): the UI hides "USB" */
     uint8_t last_setup[8];
     uint8_t sysex[16];
-    uint8_t sx_len, sx_on;
+    uint8_t sx_len, sx_on, sx_cable;     /* sx_cable: the cable the last SysEx packet came in on (the answer goes out on it) */
     uint8_t rx_pend;             /* EP1 OUT packet seen, not yet taken (the MIDI ring was too full) */
     volatile uint8_t uboot_req;
     volatile uint8_t ota_req;    /* F0 22 24 35 7F F7: M-UPGRADE upgrade command (FELUCCA_OTA) */
@@ -523,17 +523,39 @@ static uint32_t midi_out_room(void)                  /* free slots in the out ri
 #define D_AS(s)
 #define D_ASO(o)
 #endif
+/* FELUCCA_MIDI_CABLES (1 or 2): with 2 the USB-MIDI interface has a second cable, so the host shows a second port (Linux: "MIDI 2"):
+ * an app that holds port 1 for a DAW's notes and clock leaves port 2 to an editor. Cable 0 is as before; SysEx is answered on the
+ * cable it came in on; the panel's control changes go out on both; notes and clock only on cable 0 */
+#ifndef FELUCCA_MIDI_CABLES
+#define FELUCCA_MIDI_CABLES 1
+#endif
+#if FELUCCA_MIDI_CABLES == 2
+#define MIDI_JACKS2                                                                                  \
+    6, 0x24, 2, 1, 5, 0,                                   /* cable 1: embedded IN 5 */                 \
+    6, 0x24, 2, 2, 6, 0,                                   /* external IN 6 */                          \
+    9, 0x24, 3, 1, 7, 1, 6, 1, 0,                          /* embedded OUT 7, from 6 */                 \
+    9, 0x24, 3, 2, 8, 1, 5, 1, 0,                          /* external OUT 8, from 5 */
+#define MIDI_EPCS_OUT 6, 0x25, 1, 2, 1, 5,
+#define MIDI_EPCS_IN 6, 0x25, 1, 2, 3, 7,
+#define MIDI_CS_LEN 97
+#else
+#define MIDI_JACKS2
+#define MIDI_EPCS_OUT 5, 0x25, 1, 1, 1,
+#define MIDI_EPCS_IN 5, 0x25, 1, 1, 3,
+#define MIDI_CS_LEN 65
+#endif
 #define D_MIDI(m)                                                                                    \
     9, 4, (m), 0, 2, 1, 3, 0, 0,                                                                     \
-    7, 0x24, 1, 0x00, 0x01, 0x41, 0x00,                                                              \
+    7, 0x24, 1, 0x00, 0x01, MIDI_CS_LEN, 0x00,                                                       \
     6, 0x24, 2, 1, 1, 0,                                                                             \
     6, 0x24, 2, 2, 2, 0,                                                                             \
     9, 0x24, 3, 1, 3, 1, 2, 1, 0,                                                                    \
     9, 0x24, 3, 2, 4, 1, 1, 1, 0,                                                                    \
+    MIDI_JACKS2                                                                                      \
     9, 5, 0x01, 2, 64, 0, 0, 0, 0,                                                                   \
-    5, 0x25, 1, 1, 1,                                                                                \
+    MIDI_EPCS_OUT                                                                                    \
     9, 5, 0x81, 2, 64, 0, 0, 0, 0,                                                                   \
-    5, 0x25, 1, 1, 3,
+    MIDI_EPCS_IN
 /* audio + MIDI from interface a, in the order FELUCCA_UAC_MIDI_LAST picks */
 #if FELUCCA_UAC_MIDI_LAST
 #define D_AUDIO(a) D_AC(a) D_AS((a) + IF_AS) D_ASO((a) + IF_ASO) D_MIDI((a) + IF_MIDI)
@@ -542,7 +564,7 @@ static uint32_t midi_out_room(void)                  /* free slots in the out ri
 #endif
 #define AUD_NIF (2 + FELUCCA_UAC + FELUCCA_UAC_OUT)
 #define AUD_FN_NIF (AUD_NIF - (FELUCCA_UAC_MIDI_LAST == 2))   /* the audio function's (its IAD): AC + its collection */
-#define AUD_LEN (92 + (63 + FMT_LEN) * FELUCCA_UAC + 74 * FELUCCA_UAC_OUT - (FELUCCA_UAC_MIDI_LAST == 2))
+#define AUD_LEN (92 + 32 * (FELUCCA_MIDI_CABLES == 2) + (63 + FMT_LEN) * FELUCCA_UAC + 74 * FELUCCA_UAC_OUT - (FELUCCA_UAC_MIDI_LAST == 2))
 #define D_CDC(c)                                                                                     \
     D_IAD((c), 2, 2, 2, 1),                                /* IAD: CDC ACM */                           \
     9, 4, (c), 0, 1, 2, 2, 1, 0,                           /* communication */                          \
@@ -557,7 +579,7 @@ static uint32_t midi_out_room(void)                  /* free slots in the out ri
 #define CDC_LEN 66                                         /* with its IAD */
 #define BCD_LO(cdc) (0x10 * (FELUCCA_UAC + FELUCCA_UAC_48K) + 0x40 * FELUCCA_UAC_OUT + 0x08 * FELUCCA_UAC_AS_FIRST + \
                      0x80 * (FELUCCA_UAC_MIDI_LAST == 1) + ((cdc) ? 0x01 + 2 * FELUCCA_USB_LAYOUT : 0))
-#define BCD_HI (0x03 + (FELUCCA_UAC_MIDI_LAST == 2) + 2 * FELUCCA_UAC_IAD)
+#define BCD_HI (0x03 + (FELUCCA_UAC_MIDI_LAST == 2) + 2 * FELUCCA_UAC_IAD + 8 * (FELUCCA_MIDI_CABLES == 2))
 #define D_DEV_X(bcdusb, cls, sub, proto, cdc, hi)                                                    \
     18, 1, (bcdusb) & 0xFF, (bcdusb) >> 8, (cls), (sub), (proto), 64, 0x09, 0x12, FELUCCA_USB_PID & 0xFF, \
     FELUCCA_USB_PID >> 8, BCD_LO(cdc), (hi), 1, 2, 0, 1
@@ -1375,11 +1397,13 @@ static void midi_in_event(uint32_t pkt)                 /* one USB-MIDI event pa
 #endif
     if (cin >= 4u && cin <= 7u) {
         uint32_t k, nb = cin == 4u || cin == 7u ? 3u : cin == 6u ? 2u : 1u;
+        usb.sx_cable = (uint8_t)((pkt >> 4) & 15u);
         for (k = 0; k < nb; k++)
             sysex_byte((uint8_t)(pkt >> (8u * (k + 1u))));
         return;
     }
     if (cin == 0xFu && st < 0xF8u && (usb.sx_on || st == 0xF0u)) {
+        usb.sx_cable = (uint8_t)((pkt >> 4) & 15u);
         sysex_byte((uint8_t)st);                       /* a SysEx byte alone (CIN 0xF, a single byte): macOS sends some
                                                         * so inside a long frame (Melodee 55a0d62, for DX7 banks) */
         return;
@@ -1395,12 +1419,12 @@ static void midi_in_event(uint32_t pkt)                 /* one USB-MIDI event pa
         return;
     }
     if (cin == 3u && st == 0xF2u && !((pkt >> 16) & 0x80u) && !(pkt & 0x80000000u)) {
-        midi_enqueue(pkt, 1u);                         /* song position: the apps that follow a clock have it */
+        midi_enqueue(pkt & ~0xF0u, 1u);                /* song position: the apps that follow a clock have it */
         return;
     }
     if (cin >= 8u && cin <= 0xEu && (st >> 4) == cin && !((pkt >> 16) & 0x80u) &&
         ((cin == 0xCu || cin == 0xDu) || !(pkt & 0x80000000u))) {
-        midi_enqueue(pkt, 1u);
+        midi_enqueue(pkt & ~0xF0u, 1u);                /* (whichever cable) */
     }
 }
 
@@ -1506,7 +1530,7 @@ static int ota_wire_send(const uint8_t *p, uint32_t n)   /* F0..F7 -> USB-MIDI S
     while (i < n) {
         uint32_t k = n - i >= 3u ? 3u : n - i, pkt;
         uint32_t cin = k == 3u && i + 3u < n ? 4u : k == 3u ? 7u : 4u + k;   /* 4 continues; 5/6/7 end */
-        pkt = cin | (uint32_t)p[i] << 8 | (k > 1u ? (uint32_t)p[i + 1] << 16 : 0u) |
+        pkt = cin | (FELUCCA_MIDI_CABLES == 2 ? (uint32_t)(usb.sx_cable & 1u) << 4 : 0u) | (uint32_t)p[i] << 8 | (k > 1u ? (uint32_t)p[i + 1] << 16 : 0u) |
               (k > 2u ? (uint32_t)p[i + 2] << 24 : 0u);
         while (so_w - so_r >= SXQ) {
             if (!*(volatile uint8_t *)&usb.config || ota_now_ms() - t0 > 200u) {
@@ -1548,6 +1572,7 @@ static void ota_frame_done(void)
 }
 #endif
 
+#define MO_ROOM (FELUCCA_MIDI_CABLES == 2 ? 56u : 64u)   /* (a control change may take two packets) */
 static void ep1_tx(void)
 {
     uint32_t csr, n = 0;
@@ -1584,12 +1609,12 @@ static void ep1_tx(void)
         so_r++;
     }
 #if FELUCCA_MIRROR
-    while (!tx_mid && !sx_busy && so_r == so_w && mo_r != mo_w && n < 64u) {
+    while (!tx_mid && !sx_busy && so_r == so_w && mo_r != mo_w && n < MO_ROOM) {
 #else
-    while (!sx_busy && so_r == so_w && mo_r != mo_w && n < 64u) {
+    while (!sx_busy && so_r == so_w && mo_r != mo_w && n < MO_ROOM) {
 #endif
 #else
-    while (mo_r != mo_w && n < 64u) {
+    while (mo_r != mo_w && n < MO_ROOM) {
 #endif
         uint32_t pkt;
         RING_PUBLISH();                                 /* the audio ISR (producer) can preempt us: */
@@ -1599,6 +1624,15 @@ static void ep1_tx(void)
         ep1tx[n + 2] = (uint8_t)(pkt >> 16);
         ep1tx[n + 3] = (uint8_t)(pkt >> 24);
         n += 4u;
+#if FELUCCA_MIDI_CABLES == 2
+        if ((pkt & 15u) == 0xBu) {                      /* a control change (the panel's) is on cable 1 too: the editor's */
+            ep1tx[n] = (uint8_t)(pkt | 0x10u);
+            ep1tx[n + 1] = (uint8_t)(pkt >> 8);
+            ep1tx[n + 2] = (uint8_t)(pkt >> 16);
+            ep1tx[n + 3] = (uint8_t)(pkt >> 24);
+            n += 4u;
+        }
+#endif
         RING_PUBLISH();
         mo_r++;
     }
