@@ -1625,7 +1625,7 @@ static void ep1_tx(void)
         ep1tx[n + 3] = (uint8_t)(pkt >> 24);
         n += 4u;
 #if FELUCCA_MIDI_CABLES == 2
-        if ((pkt & 15u) == 0xBu) {                      /* a control change (the panel's) is on cable 1 too: the editor's */
+        if ((pkt & 15u) == 0xBu || (pkt & 15u) == 0xCu) {   /* a control change or a program change (the panel's) is on cable 1 too: the editor's */
             ep1tx[n] = (uint8_t)(pkt | 0x10u);
             ep1tx[n + 1] = (uint8_t)(pkt >> 8);
             ep1tx[n + 2] = (uint8_t)(pkt >> 16);
