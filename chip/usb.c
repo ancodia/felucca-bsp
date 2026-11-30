@@ -1930,9 +1930,22 @@ static __attribute__((noinline)) void uac_tap_stems(const int16_t *s, uint32_t n
         uac.overruns++;
         return;
     }
+#if FELUCCA_UAC_TONE
+    {   /* bench: channel c a triangle of period 100 + c frames (+-12000), so every channel must follow itself frame by frame */
+        static uint32_t ph[UAC_NCH];
+        for (i = 0; i < n; i++)
+            for (c = 0; c < UAC_NCH; c++) {
+                const uint32_t per = 100u + c, h = per / 2u, p = ph[c], q = p < h ? p : per - p;
+                ua_sring[((w + i) & (UA_N - 1u)) * UAC_NCH + c] = (int16_t)((int32_t)q * (24000 / (int32_t)h) - 12000);
+                ph[c] = p + 1u == per ? 0u : p + 1u;
+            }
+        (void)s;
+    }
+#else
     for (i = 0; i < n; i++)
         for (c = 0; c < UAC_NCH; c++)
             ua_sring[((w + i) & (UA_N - 1u)) * UAC_NCH + c] = s[i * UAC_NCH + c];
+#endif
     RING_PUBLISH();
     ua_w = w + n;
 }
@@ -2328,6 +2341,17 @@ static void usb_detach(void)
 #endif
     fm1_usb_off();
 }
+
+#if FELUCCA_UAC
+/* the audio input's glitch counters (main loop; plat_usb_audio_stats): out[8] = overruns (blocks dropped, ring full),
+ * underruns (ring empty: frames repeated), missed (no packet ready at an IN token), stalls (the host stopped reading),
+ * packets a frame longer, a frame shorter, and the ring's lowest and highest fill since the stream started */
+static __attribute__((unused)) void usb_uac_stats(uint32_t *out)
+{
+    out[0] = uac.overruns, out[1] = uac.underruns, out[2] = uac.missed, out[3] = uac.stalls;
+    out[4] = uac.adj_up, out[5] = uac.adj_down, out[6] = uac.fill_lo, out[7] = uac.fill_hi;
+}
+#endif
 
 #if FELUCCA_UAC_STEMS
 /* Present the audio input as UAC_NCH stems (on) or as the stereo master (main loop). A change while attached drops
