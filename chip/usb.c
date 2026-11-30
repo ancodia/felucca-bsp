@@ -2044,8 +2044,11 @@ static uint32_t uac_packet(uint32_t *d)
     return n;
 }
 
-/* TIMER5, 2 kHz, also nested in the render: the host takes one packet per 1 ms frame; queue the
+/* TIMER5, 2 kHz (10 kHz with the stems, see below), also nested in the render: the host takes one packet per 1 ms frame; queue the
  * next one as soon as the last has gone (TxPktRdy clear). Not paced on SOF-pending (see usb_poll).
+ * The stems' packet (1012 bytes) takes about 0.75 ms of the frame to go out, TxPktRdy clearing only at its end: the next one
+ * must be queued in the 0.25 ms before the next token, which a 0.5 ms poll misses often (burst after burst, as the poll's phase
+ * drifts against the host's frames). With the stems presented main_fm1.c calls uac_service on every 10 kHz tick.
  * The ring is fed only while the host reads: it often selects alt 1 long before its first IN token,
  * and a recorder may stop reading without going back to alt 0 (a packet waiting > 20 ms). */
 #if FELUCCA_UAC_OUT
@@ -2136,7 +2139,7 @@ static void uac_service(void)
     sie_wr(S_INDEX, 4);
     csr = sie_rd(S_TXCSR1);
     if (csr & 0x01u) {                                  /* still queued */
-        if (uac.wait < 255u && ++uac.wait == 40u && uac.flowing) {
+        if (uac.wait < 255u && ++uac.wait == (UAC_STEMS_ON ? 200u : 40u) && uac.flowing) {   /* (20 ms: 2 kHz polls, or 10 kHz with stems) */
             uac.flowing = 0;
             uac.stalls++;
         }
@@ -2354,6 +2357,8 @@ static __attribute__((unused)) void usb_uac_stats(uint32_t *out)
 #endif
 
 #if FELUCCA_UAC_STEMS
+static __attribute__((unused)) int usb_stems_presented(void) { return UAC_STEMS_ON; }
+
 /* Present the audio input as UAC_NCH stems (on) or as the stereo master (main loop). A change while attached drops
  * off the bus; usb_retry attaches again within a second with the other descriptors (as usb_cdc_switch). */
 static __attribute__((unused)) void usb_stems_switch(uint32_t on)
